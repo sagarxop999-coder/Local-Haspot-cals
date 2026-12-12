@@ -312,13 +312,13 @@ class LocalDiscoveryManager(private val context: Context) {
                         localOnlyHotspotReservation = reservation
                         @Suppress("DEPRECATION")
                         val ssid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            reservation.softApConfiguration?.ssid ?: "SecureCall-AP"
+                            reservation.softApConfiguration.ssid ?: "SecureCall-AP"
                         } else {
                             reservation.wifiConfiguration?.SSID ?: "SecureCall-AP"
                         }
                         @Suppress("DEPRECATION")
                         val pass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            reservation.softApConfiguration?.passphrase ?: ""
+                            reservation.softApConfiguration.passphrase ?: ""
                         } else {
                             reservation.wifiConfiguration?.preSharedKey ?: ""
                         }
@@ -343,9 +343,11 @@ class LocalDiscoveryManager(private val context: Context) {
     }
 
     fun stopLocalOnlyHotspot() {
-        try {
-            localOnlyHotspotReservation?.close()
-        } catch (_: Exception) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                localOnlyHotspotReservation?.close()
+            } catch (_: Exception) {
+            }
         }
         localOnlyHotspotReservation = null
         _localHotspotCredentials.value = null

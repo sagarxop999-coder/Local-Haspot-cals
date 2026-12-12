@@ -677,7 +677,6 @@ class LocalSessionManager(
 
     fun startVoiceCall(targetPeer: PeerUser, selfName: String) {
         if (_activeCall.value.phase != CallPhase.IDLE) return
-        val myUdp = voiceEngine.ensureUdpPortBound()
         val callId = UUID.randomUUID().toString().take(10)
         activeCallDirection = CallDirection.OUTGOING
         activeCallConnectedAt = 0L
@@ -692,28 +691,33 @@ class LocalSessionManager(
             isEncrypted = true
         )
 
-        sendCallSignal(
-            action = "INVITE",
-            callId = callId,
-            targetId = targetPeer.peerId,
-            myName = selfName,
-            myUdpPort = myUdp
-        )
+        scope.launch {
+            val myUdp = voiceEngine.ensureUdpPortBound()
+            sendCallSignal(
+                action = "INVITE",
+                callId = callId,
+                targetId = targetPeer.peerId,
+                myName = selfName,
+                myUdpPort = myUdp
+            )
+        }
     }
 
     fun acceptIncomingCall(selfName: String) {
         val current = _activeCall.value
         if (current.phase != CallPhase.INCOMING_RINGING) return
         voiceEngine.stopIncomingRingtone()
-        val myUdp = voiceEngine.ensureUdpPortBound()
-        sendCallSignal(
-            action = "ACCEPT",
-            callId = current.callId,
-            targetId = current.peerId,
-            myName = selfName,
-            myUdpPort = myUdp
-        )
-        beginActiveVoiceStream(current.peerIp, current.peerUdpPort)
+        scope.launch {
+            val myUdp = voiceEngine.ensureUdpPortBound()
+            sendCallSignal(
+                action = "ACCEPT",
+                callId = current.callId,
+                targetId = current.peerId,
+                myName = selfName,
+                myUdpPort = myUdp
+            )
+            beginActiveVoiceStream(current.peerIp, current.peerUdpPort)
+        }
     }
 
     fun rejectIncomingCall(selfName: String) {
@@ -821,22 +825,24 @@ class LocalSessionManager(
         }
         CallForegroundService.start(context, CallForegroundService.MODE_CALL)
 
-        voiceEngine.startCallAudio(
-            remoteIp = remoteIp,
-            remoteUdpPort = remoteUdpPort,
-            voiceKey = key,
-            onLevels = { local, remote ->
-                _activeCall.update { state ->
-                    state.copy(
-                        localAudioLevel = if (local >= 0f) local else state.localAudioLevel,
-                        remoteAudioLevel = if (remote >= 0f) remote else state.remoteAudioLevel
-                    )
+        scope.launch {
+            voiceEngine.startCallAudio(
+                remoteIp = remoteIp,
+                remoteUdpPort = remoteUdpPort,
+                voiceKey = key,
+                onLevels = { local, remote ->
+                    _activeCall.update { state ->
+                        state.copy(
+                            localAudioLevel = if (local >= 0f) local else state.localAudioLevel,
+                            remoteAudioLevel = if (remote >= 0f) remote else state.remoteAudioLevel
+                        )
+                    }
+                },
+                onConnectionLost = {
+                    endActiveCallInternal("Connection lost")
                 }
-            },
-            onConnectionLost = {
-                endActiveCallInternal("Connection lost")
-            }
-        )
+            )
+        }
 
         callTimerJob?.cancel()
         callTimerJob = scope.launch {
@@ -918,17 +924,20 @@ class LocalSessionManager(
 
     fun endOrLeaveSession() {
         val currentRole = _role.value
-        if (currentRole == SessionRole.HOST) {
-            val endMsg = JSONObject().put("type", "SESSION_ENDED")
-            connectedClients.values.forEach { conn ->
-                try {
-                    sendEncryptedToWriter(conn.writer, conn.linkKey, endMsg)
-                    conn.socket.close()
-                } catch (_: Exception) {
+        val clientsSnapshot = connectedClients.values.toList()
+        scope.launch {
+            if (currentRole == SessionRole.HOST) {
+                val endMsg = JSONObject().put("type", "SESSION_ENDED")
+                clientsSnapshot.forEach { conn ->
+                    try {
+                        sendEncryptedToWriter(conn.writer, conn.linkKey, endMsg)
+                        conn.socket.close()
+                    } catch (_: Exception) {
+                    }
                 }
             }
+            stopEverythingInternal(clearStatus = true)
         }
-        stopEverythingInternal(clearStatus = true)
     }
 
     fun clearStatusMessage() {
